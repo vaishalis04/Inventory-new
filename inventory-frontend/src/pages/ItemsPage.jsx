@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { deleteItem, getItemQr, listItems } from "../api/inventory.api";
+import { deleteItem, getItemQr, listItems, updateItem } from "../api/inventory.api";
 import { extractList } from "../api/http";
 import { useAuth } from "../context/AuthContext";
 import { loadLookups } from "../utils/lookup";
@@ -40,8 +40,11 @@ export default function ItemsPage() {
   // Top 5 most-issued items, shown above the table (hidden while searching).
   const toast = useToast();
   const popular = useFetch(() => listItems({ limit: 5 }), []);
-  const popularItems = extractList(popular.data).filter((i) => Number(i.popularity) > 0);
-  const popularIds = new Set(popularItems.map((i) => i.id));
+  const manualPopular = useFetch(() => listItems({ limit: 200, is_popular: true }), []);
+  const issuedPopularItems = extractList(popular.data).filter((i) => Number(i.popularity) > 0);
+  const popularItems = [...extractList(manualPopular.data), ...issuedPopularItems]
+    .filter((item, index, list) => list.findIndex((entry) => String(entry.id) === String(item.id)) === index);
+  const popularIds = new Set(issuedPopularItems.map((i) => i.id));
   const days = popular.data?.meta?.popular_days ?? 90;
 
   async function showQr(item) {
@@ -67,7 +70,20 @@ export default function ItemsPage() {
       await loadLookups(true);
       reload();
       popular.reload();
+      manualPopular.reload();
     } catch (err) { setDeleteError(err.message); }
+  }
+
+  async function togglePopular(item) {
+    try {
+      await updateItem(item.id, { is_popular: !item.is_popular });
+      toast.success(item.is_popular ? `"${item.name}" removed from popular items.` : `"${item.name}" marked as popular.`);
+      reload();
+      popular.reload();
+      manualPopular.reload();
+    } catch (err) {
+      setDeleteError(err.message || "Unable to update item popularity.");
+    }
   }
 
   const columns = [
@@ -76,6 +92,7 @@ export default function ItemsPage() {
       render: (item) => (
         <>
           {item.name}
+          {item.is_popular && <span title="Marked as popular" style={{ marginLeft: 6 }}>⭐</span>}
           {popularIds.has(item.id) && <span title={`Top item, last ${days} days`} style={{ marginLeft: 6 }}>🔥</span>}
         </>
       ),
@@ -90,6 +107,7 @@ export default function ItemsPage() {
         <div className="row-actions">
           <Link to={`/items/${item.id}/edit`}>Edit</Link>
           <button className="link" onClick={() => showQr(item)}>QR</button>
+          {canManage && <button className="link" onClick={() => togglePopular(item)}>{item.is_popular ? "Unmark popular" : "Mark popular"}</button>}
           {canManage && <button className="link danger" onClick={() => removeItem(item)}>Delete</button>}
         </div>
       ),
@@ -101,12 +119,12 @@ export default function ItemsPage() {
       <div className="toolbar">
         <h1 style={{ margin: 0, flex: 1 }}>Items</h1>
         <input style={{ maxWidth: 280 }} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name, model or brand" />
-        <RefreshButton onClick={() => { reload(); popular.reload(); loadLookups(true); }} busy={loading} />
+        <RefreshButton onClick={() => { reload(); popular.reload(); manualPopular.reload(); loadLookups(true); }} busy={loading} />
         <Link to="/items/new"><button className="primary">+ New item</button></Link>
       </div>
       {!debounced && popularItems.length > 0 && (
         <div className="card" style={{ marginBottom: 16 }}>
-          <h2 style={{ marginTop: 0 }}>🔥 Popular items <span className="muted" style={{ fontSize: 14 }}>(most issued, last {days} days)</span></h2>
+          <h2 style={{ marginTop: 0 }}>🔥 Popular items <span className="muted" style={{ fontSize: 14 }}>(marked popular or most issued in the last {days} days)</span></h2>
           <div className="grid">
             {popularItems.map((item) => (
               <div className="card" key={item.id}>

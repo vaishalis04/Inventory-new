@@ -14,6 +14,7 @@ exports.list = asyncHandler(async (req, res) => {
   const where = { company_id: req.user.company_id };
   if (req.query.include_inactive !== 'true') where.is_active = true;
   if (req.query.category_id) where.category_id = req.query.category_id;
+  if (req.query.is_popular === 'true') where.is_popular = true;
   if (req.query.q) {
     const like = { [Op.like]: `%${req.query.q}%` };
     where[Op.or] = [{ name: like }, { sku: like }, { model: like }, { brand: like }, { qr_code: like }];

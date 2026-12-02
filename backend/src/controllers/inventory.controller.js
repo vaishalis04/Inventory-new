@@ -78,11 +78,74 @@ exports.movements = asyncHandler(async (req, res) => {
     include: [
       { model: db.Item, attributes: ['id', 'name', 'sku'] },
       { model: db.Warehouse, attributes: ['id', 'name'] },
-      { model: db.Box, attributes: ['id', 'code'] },
+      { model: db.Box, attributes: ['id', 'code', 'received_at'] },
       { model: db.User, attributes: ['id', 'name'] },
     ],
   });
-  res.json({ success: true, data: rows, meta: { total: count, page, limit } });
+
+  // "Created At" in the Movements table = when the item was originally received into stock.
+  //   receive entry        -> its own creation time
+  //   single piece scan    -> the piece's received_at
+  //   box movement         -> the box's received_at
+  //   anything else        -> the item's first receive entry, else the record's own creation time
+  // It never changes when a movement is edited (updatedAt is what moves).
+  const companyId = req.user.company_id;
+  const unitCodes = [...new Set(rows.filter((m) => m.source === 'SCAN' && m.reference).map((m) => m.reference))];
+  const unitRows = unitCodes.length
+    ? await db.InventoryUnit.findAll({ where: { company_id: companyId, code: { [Op.in]: unitCodes } }, attributes: ['code', 'received_at'], raw: true })
+    : [];
+  const asDate = (v) => { if (!v) return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d; };
+  const unitReceived = new Map(unitRows.map((u) => [u.code, asDate(u.received_at)]));
+  const itemIds = [...new Set(rows.map((m) => m.item_id))];
+  const firstRows = itemIds.length
+    ? await db.StockMovement.findAll({
+      where: { company_id: companyId, type: 'IN', source: 'RECEIVE', item_id: { [Op.in]: itemIds } },
+      attributes: ['item_id', [db.sequelize.fn('MIN', db.sequelize.col('created_at')), 'first_received']], group: ['item_id'], raw: true,
+    })
+    : [];
+  const itemFirstReceived = new Map(firstRows.map((r) => [r.item_id, asDate(r.first_received)]));
+
+  const data = rows.map((m) => {
+    const json = m.toJSON();
+    const receivedAt = (m.type === 'IN' && m.source === 'RECEIVE' ? m.createdAt : null)
+      || (m.source === 'SCAN' ? unitReceived.get(m.reference) : null)
+      || m.Box?.received_at
+      || itemFirstReceived.get(m.item_id)
+      || m.createdAt;
+    const out = {};
+    Object.keys(json).forEach((k) => { if (k === 'createdAt') out.received_at = receivedAt; out[k] = json[k]; });
+    if (!('received_at' in out)) out.received_at = receivedAt;
+    return out;
+  });
+  res.json({ success: true, data, meta: { total: count, page, limit } });
+});
+
+/**
+ * Every individual piece (serial number / barcode) of an item, optionally for one warehouse.
+ * Filters: item_id, warehouse_id, status (AVAILABLE | ISSUED | DAMAGED | LOST), q (serial contains).
+ * meta.summary = count per status for the item/warehouse (ignores status and q) so the UI can show totals.
+ */
+exports.units = asyncHandler(async (req, res) => {
+  const { page, limit, offset } = paginate(req.query);
+  const q = req.query;
+  const base = { company_id: req.user.company_id };
+  if (q.item_id) base.item_id = q.item_id;
+  if (q.warehouse_id) base.warehouse_id = q.warehouse_id;
+  const where = { ...base };
+  if (q.status) where.status = String(q.status).toUpperCase();
+  if (q.q && String(q.q).trim()) where.code = { [Op.like]: `%${String(q.q).trim()}%` };
+
+  const [{ rows, count }, grouped] = await Promise.all([
+    db.InventoryUnit.findAndCountAll({
+      where, limit, offset, order: [['id', 'ASC']],
+      attributes: ['id', 'code', 'status', 'box_id', 'received_at', 'note'],
+      include: [{ model: db.Box, attributes: ['id', 'code'], required: false }],
+    }),
+    db.InventoryUnit.findAll({ where: base, attributes: ['status', [fn('COUNT', col('id')), 'n']], group: ['status'], raw: true }),
+  ]);
+  const summary = { TOTAL: 0, AVAILABLE: 0, ISSUED: 0, DAMAGED: 0, LOST: 0 };
+  grouped.forEach((g) => { summary[g.status] = Number(g.n); summary.TOTAL += Number(g.n); });
+  res.json({ success: true, data: rows, meta: { total: count, page, limit, summary } });
 });
 
 /**

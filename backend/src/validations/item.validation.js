@@ -12,6 +12,7 @@ const item = Joi.object({
   // purchase_price: Joi.number().min(0),
   // sale_price: Joi.number().min(0),
   min_stock: Joi.number().integer().min(0),
+  is_popular: Joi.boolean(),
   custom_fields: Joi.object().unknown(true).allow(null),
 });
 

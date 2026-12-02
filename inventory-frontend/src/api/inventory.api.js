@@ -1,4 +1,3 @@
-
 import {
   get,
   post,
@@ -31,6 +30,8 @@ export const getStock = (params) =>
   get(`/inventory/stock${qs(params)}`);
 
 export const getHistory = (params) => get(`/inventory/history${qs(params)}`);
+// Every individual piece (serial number / barcode) of an item, with status.
+export const getUnits = (params) => get(`/inventory/units${qs(params)}`);
 export const getMovements = (params) =>
   get(`/inventory/movements${qs(params)}`);
 

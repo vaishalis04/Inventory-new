@@ -44,6 +44,10 @@ Item.init(
       type: DataTypes.BOOLEAN,
       defaultValue: true,
     },
+    is_popular: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: false,
+    },
   },
   {
     sequelize,

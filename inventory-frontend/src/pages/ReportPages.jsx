@@ -6,6 +6,7 @@ import {
   getLowStock,
   getMovements,
   getStock,
+  getUnits,
   listItems,
   listWarehouses,
   updateMovement,
@@ -33,6 +34,62 @@ const errText = (err) =>
     : err.message;
 
 /* -------------------------------- Stock --------------------------------- */
+
+const SERIAL_STATUS = {
+  AVAILABLE: { label: "Available", bg: "#dcfce7", color: "#166534", border: "#4ade80" },
+  ISSUED: { label: "Issued (out)", bg: "#fee2e2", color: "#b91c1c", border: "#f87171" },
+  DAMAGED: { label: "Damaged", bg: "#ffedd5", color: "#c2410c", border: "#fb923c" },
+  LOST: { label: "Lost", bg: "#fee2e2", color: "#b91c1c", border: "#f87171" },
+};
+
+/** All serial numbers / barcodes of one stock record (item in a warehouse), searchable and paged. */
+function StockSerials({ row }) {
+  const [q, setQ] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
+  const [status, setStatus] = useState("");
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(50);
+  useEffect(() => {
+    const t = setTimeout(() => { setDebouncedQ(q.trim()); setPage(1); }, 350);
+    return () => clearTimeout(t);
+  }, [q]);
+  const { data, loading, error, reload } = useFetch(
+    () => getUnits({ item_id: row.item_id, warehouse_id: row.warehouse_id, status, q: debouncedQ, page, limit }),
+    [row.id, status, debouncedQ, page, limit]
+  );
+  const rows = extractList(data);
+  const summary = data?.meta?.summary || {};
+  const chips = [["", "All", summary.TOTAL], ["AVAILABLE", "Available", summary.AVAILABLE], ["ISSUED", "Issued", summary.ISSUED], ["DAMAGED", "Damaged", summary.DAMAGED], ["LOST", "Lost", summary.LOST]];
+  const columns = [
+    { key: "no", label: "#", render: (u) => (page - 1) * limit + rows.indexOf(u) + 1 },
+    { key: "code", label: "Serial number (SNO)", render: (u) => <b>{u.code}</b> },
+    {
+      key: "status", label: "Status",
+      render: (u) => {
+        const s = SERIAL_STATUS[u.status] || { label: u.status, bg: "#e5e7eb", color: "#374151", border: "#9ca3af" };
+        return <span style={{ display: "inline-block", padding: "2px 10px", borderRadius: 999, fontWeight: 700, fontSize: 12, background: s.bg, color: s.color, border: `1px solid ${s.border}` }}>{s.label}</span>;
+      },
+    },
+    { key: "box", label: "Box", render: (u) => u.Box?.code || formatValue(null) },
+    { key: "received_at", label: "Received at", render: (u) => formatValue(u.received_at, "received_at") },
+  ];
+  return (
+    <section style={{ marginBottom: 20 }}>
+      <h3 style={{ margin: "0 0 8px" }}>Serial numbers ({summary.TOTAL ?? "…"})</h3>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+        {chips.map(([value, label, n]) => (
+          <button key={label} type="button" className={status === value ? "primary" : ""} onClick={() => { setStatus(value); setPage(1); }}>
+            {label} ({n ?? 0})
+          </button>
+        ))}
+      </div>
+      <FormField label="Search serial number" placeholder="Type or scan a serial number" value={q} onChange={(e) => setQ(e.target.value)} />
+      <ErrorMessage error={error} onRetry={reload} />
+      {loading ? <Loading /> : <DataTable columns={columns} rows={rows} empty={summary.TOTAL === 0 ? "No Serial Numbers Available" : "No serial numbers match this search or filter."} />}
+      <Pager page={page} limit={limit} total={data?.meta?.total ?? rows.length} onPage={setPage} onLimit={(l) => { setLimit(l); setPage(1); }} loading={loading} />
+    </section>
+  );
+}
 
 export function StockPage() {
   const { role } = useAuth();
@@ -198,7 +255,9 @@ export function StockPage() {
       <Pager page={page} limit={limit} total={data?.meta?.total ?? extractList(data).length} onPage={setPage} onLimit={(l) => { setLimit(l); setPage(1); }} loading={loading} />
 
       {viewing && (
-        <Modal title={`History — ${nameOf(viewing, "Item")}`} onClose={() => setViewing(null)}>
+        <Modal title={`Stock details — ${nameOf(viewing, "Item")}`} onClose={() => setViewing(null)}>
+          <StockSerials row={viewing} />
+          <h3 style={{ margin: "0 0 8px" }}>History</h3>
           <ErrorMessage error={history.error} onRetry={history.reload} />
           <p className="muted">
             {nameOf(viewing, "Warehouse")} — current quantity: <b>{viewing.quantity}</b> · Total in: <b>{totalIn}</b> · Total out: <b>{totalOut}</b>
@@ -373,9 +432,9 @@ export function MovementsPage() {
       {loading ? <Loading /> : <AutoTable
         rows={extractList(data)}
         actions={actions || undefined}
-        hide={["item_id", "warehouse_id", "user_id", "box_id", "Box", "Warehouse", "User", "box_balance_after"]}
+        hide={["item_id", "warehouse_id", "user_id", "box_id", "Box", "Warehouse", "User", "box_balance_after", "createdAt"]}
         order={["Item"]}
-        labels={{ adjustment_date: "Adjustment date", createdAt: "Created at", updatedAt: "Updated at" }}
+        labels={{ adjustment_date: "Adjustment date", received_at: "Created At", updatedAt: "Updated At" }}
       />}
       <Pager page={page} limit={limit} total={data?.meta?.total ?? extractList(data).length} onPage={setPage} onLimit={(l) => { setLimit(l); setPage(1); }} loading={loading} />
 

@@ -7,7 +7,7 @@ import FormField from "../components/FormField";
 import { ErrorMessage, Loading } from "../components/LoadingState";
 import { useToast } from "../context/ToastContext";
 
-const EMPTY = { category_id: "", sku: "", name: "", model: "", brand: "", description: "", unit: "pcs", min_stock: "0", custom_fields: {} };
+const EMPTY = { category_id: "", sku: "", name: "", model: "", brand: "", description: "", unit: "pcs", min_stock: "0", is_popular: false, custom_fields: {} };
 const safeSchema = (schema) => { if (Array.isArray(schema)) return schema; if (typeof schema === "string") { try { const v = JSON.parse(schema); return Array.isArray(v) ? v : []; } catch { return []; } } return []; };
 export default function ItemFormPage() {
   const { id } = useParams(); const navigate = useNavigate(); const toast = useToast();
@@ -28,6 +28,7 @@ export default function ItemFormPage() {
     <FormField label="Model" value={form.model || ""} onChange={set("model")} />
     <FormField label="Unit of measure" value={form.unit || "pcs"} onChange={set("unit")} hint="For example: pcs, metre, kg. This is not a box capacity." />
     <FormField label="Minimum stock alert" type="number" min="0" value={form.min_stock ?? 0} onChange={set("min_stock")} />
+    <FormField label="Mark this item as popular" type="checkbox" checked={Boolean(form.is_popular)} onChange={e => setForm(old => ({ ...old, is_popular: e.target.checked }))} />
   </div><FormField label="Description" type="textarea" value={form.description || ""} onChange={set("description")} />
   {schema.length > 0 && <><h2>Category details</h2><div className="grid">{schema.map((field, i) => { const key = field.key || field.name || `field_${i}`; const type = field.type || "text"; const options = Array.isArray(field.options) ? field.options.map(v => typeof v === "object" ? v : ({ value: v, label: v })) : undefined; return <FormField key={key} label={`${field.label || key}${field.required ? " *" : ""}`} type={type === "select" ? "text" : type} options={options} required={Boolean(field.required)} value={form.custom_fields?.[key] ?? ""} onChange={e => setCustom(key, e.target.value)} />; })}</div></>}
   <h2>Additional details</h2><p className="muted">Add normal fields here; no JSON is required.</p>{extraFields.map((f, i) => <div className="grid" key={i}><FormField label="Field name" value={f.key} onChange={e => setExtraFields(old => old.map((x,j) => i === j ? {...x,key:e.target.value} : x))} required /><FormField label="Value" value={form.custom_fields?.[f.key] ?? f.value ?? ""} onChange={e => { setCustom(f.key,e.target.value); setExtraFields(old => old.map((x,j) => i === j ? {...x,value:e.target.value} : x)); }} /><button type="button" onClick={() => { setForm(old => { const cf={...(old.custom_fields||{})}; delete cf[f.key]; return {...old,custom_fields:cf}; }); setExtraFields(old => old.filter((_,j)=>j!==i)); }}>Remove field</button></div>)}<button type="button" onClick={() => setExtraFields(old => [...old,{key:"",value:""}])}>+ Add custom field</button>
