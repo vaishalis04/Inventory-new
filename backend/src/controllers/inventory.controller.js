@@ -168,6 +168,64 @@ const eventOf = (m) => {
   return 'TRANSFER';
 };
 
+/**
+ * History ordering + running balance.
+ *
+ * The Scan page stamps a movement with the date the user picked plus the clock time of when it was
+ * recorded, so a back-dated entry can get a time EARLIER than an entry that was really recorded
+ * before it on the same day (e.g. a re-in recorded at 1:26 pm for 30/11 sits "before" an out
+ * recorded at 7:41 pm on 30/11). Sorting by the raw timestamp then showed the OUT on top, with
+ * balance 0, even though the item is back in stock.
+ *
+ * So History sorts by the DAY of the movement, and inside a day by the order it was recorded (id).
+ * "Balance after" is then worked out along exactly that order and anchored to the real current
+ * stock, so every row is the previous row plus its own In/Out, and the newest row always equals
+ * today's stock. The originally stored value is kept as recorded_balance_after.
+ *
+ * Day boundaries use HISTORY_UTC_OFFSET_MINUTES (default 330 = India, UTC+05:30).
+ */
+const HISTORY_DAY_OFFSET_MIN = (() => {
+  const n = Number(process.env.HISTORY_UTC_OFFSET_MINUTES);
+  return Number.isFinite(n) ? Math.trunc(n) : 330;
+})();
+const HISTORY_DAY_SQL = (() => {
+  const off = HISTORY_DAY_OFFSET_MIN;
+  const when = 'COALESCE(`StockMovement`.`adjustment_date`, `StockMovement`.`created_at`)';
+  return db.sequelize.getDialect() === 'sqlite'
+    ? `date(${when}, '${off < 0 ? '-' : '+'}${Math.abs(off)} minutes')`
+    : `DATE(DATE_ADD(${when}, INTERVAL ${off} MINUTE))`;
+})();
+const historyDayKey = (m) => {
+  const d = m.adjustment_date || m.createdAt;
+  const t = d ? new Date(d).getTime() : 0;
+  return Math.floor((t + HISTORY_DAY_OFFSET_MIN * 60000) / 86400000);
+};
+/** movement id -> balance after it, for every (warehouse, item) ledger in `pairs` ("wh:item"). */
+async function historyBalances(companyId, pairs) {
+  const byId = new Map();
+  await Promise.all([...pairs].map(async (key) => {
+    const [warehouseId, itemId] = key.split(':').map(Number);
+    const where = { company_id: companyId, warehouse_id: warehouseId, item_id: itemId };
+    const [moves, stock] = await Promise.all([
+      db.StockMovement.findAll({ where, attributes: ['id', 'change', 'adjustment_date', 'createdAt'], raw: true }),
+      db.Stock.findOne({ where, attributes: ['quantity'], raw: true }),
+    ]);
+    if (!stock) return; // no stock record: keep the stored balances
+    moves.sort((a, b) => historyDayKey(a) - historyDayKey(b) || a.id - b.id);
+    const computed = [];
+    let balance = Number(stock.quantity);
+    for (let i = moves.length - 1; i >= 0; i -= 1) {
+      computed.push([moves[i].id, balance]);
+      balance -= Number(moves[i].change);
+    }
+    // If the dates make the chain impossible (a negative balance anywhere, e.g. something dated
+    // before the item was received), don't show invented numbers: keep the stored balances.
+    if (balance < 0 || computed.some(([, b]) => b < 0)) return;
+    computed.forEach(([id, b]) => byId.set(id, b));
+  }));
+  return byId;
+}
+
 exports.history = asyncHandler(async (req, res) => {
   const { page, limit, offset } = paginate(req.query);
   const q = req.query;
@@ -199,7 +257,7 @@ exports.history = asyncHandler(async (req, res) => {
     { model: db.User, attributes: ['id', 'name'] },
   ];
   const { rows, count } = await db.StockMovement.findAndCountAll({
-    where, limit, offset, include, order: [['adjustment_date', 'DESC'], ['id', 'DESC']],
+    where, limit, offset, include, order: [[db.sequelize.literal(HISTORY_DAY_SQL), 'DESC'], ['id', 'DESC']],
   });
 
   // totals for the WHOLE filtered history (not just this page)
@@ -226,9 +284,20 @@ exports.history = asyncHandler(async (req, res) => {
     summary.current_stock = Number(await db.Stock.sum('quantity', { where: stockWhere })) || 0;
   }
 
+  const balances = await historyBalances(companyId, new Set(rows.map((m) => `${m.warehouse_id}:${m.item_id}`)));
+
   res.json({
     success: true,
-    data: rows.map((m) => ({ ...m.toJSON(), event: eventOf(m) })),
+    data: rows.map((m) => {
+      const json = m.toJSON();
+      const live = balances.get(m.id);
+      return {
+        ...json,
+        event: eventOf(m),
+        balance_after: live === undefined ? json.balance_after : live,
+        recorded_balance_after: json.balance_after,
+      };
+    }),
     meta: { total: count, page, limit },
     summary,
   });
